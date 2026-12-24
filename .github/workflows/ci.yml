@@ -2,7 +2,8 @@ name: CI
 # Static validation on every push/PR. Applies only once the repository variable
 # CLOUD_DEPLOY_ENABLED is "true", with the Learner Lab credentials of the GitHub Environment
 # (they expire after ~4 h: renew them before a run — D1):
-#   - cluster (shared by both environments, D7): push to main, or manual run;
+#   - cluster (shared by both environments, D7): push to main, or manual run on main
+#     (the producao Environment only accepts main); it also creates the state bucket;
 #   - edge of the environment: develop → homologacao, main → producao;
 #   - observability of the environment: as edge, and only when NEW_RELIC_ENABLED is "true".
 on:
@@ -40,7 +41,7 @@ jobs:
 
   cluster:
     needs: [validate, scripts]
-    if: vars.CLOUD_DEPLOY_ENABLED == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch')
+    if: vars.CLOUD_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     environment:
       name: producao
@@ -63,6 +64,7 @@ jobs:
         with:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
           terraform_wrapper: false
+      - run: scripts/bootstrap-state.sh
       - run: scripts/tf.sh cluster apply -auto-approve
 
   edge:
@@ -98,7 +100,7 @@ jobs:
       - name: Public endpoint
         run: |
           endpoint="$(scripts/tf.sh edge "$DEPLOY_ENV" output -raw api_endpoint)"
-          echo "API endpoint ($DEPLOY_ENV): $endpoint" >> "$GITHUB_STEP_SUMMARY"
+          echo "API endpoint ($DEPLOY_ENV): $endpoint" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: observability (New Relic)
         if: vars.NEW_RELIC_ENABLED == 'true'
         env:
