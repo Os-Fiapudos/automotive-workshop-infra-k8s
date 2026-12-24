@@ -1,0 +1,3 @@
+environment  = "homologacao"
+state_bucket = "automotive-workshop-tfstate-<account-id>"
+# alert_email = "time@example.com"

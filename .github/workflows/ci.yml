@@ -1,0 +1,115 @@
+name: CI
+# Static validation on every push/PR. Applies only once the repository variable
+# CLOUD_DEPLOY_ENABLED is "true", with the Learner Lab credentials of the GitHub Environment
+# (they expire after ~4 h: renew them before a run — D1):
+#   - cluster (shared by both environments, D7): push to main, or manual run;
+#   - edge of the environment: develop → homologacao, main → producao;
+#   - observability of the environment: as edge, and only when NEW_RELIC_ENABLED is "true".
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TERRAFORM_VERSION: "1.16.6"
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        stack: [cluster, edge, observability]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - run: terraform -chdir=stacks/${{ matrix.stack }} fmt -check -recursive -diff
+      - run: terraform -chdir=stacks/${{ matrix.stack }} init -backend=false -input=false
+      - run: terraform -chdir=stacks/${{ matrix.stack }} validate
+
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: shellcheck scripts/*.sh
+
+  cluster:
+    needs: [validate, scripts]
+    if: vars.CLOUD_DEPLOY_ENABLED == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    environment:
+      name: producao
+    concurrency:
+      group: infra-k8s-cluster
+      cancel-in-progress: false
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+      TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      TF_VAR_newrelic_enabled: ${{ vars.NEW_RELIC_ENABLED == 'true' }}
+      TF_VAR_newrelic_license_key: ${{ secrets.NEW_RELIC_LICENSE_KEY }}
+      TF_IN_AUTOMATION: "1"
+      TF_INPUT: "0"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - run: scripts/tf.sh cluster apply -auto-approve
+
+  edge:
+    needs: [validate, scripts, cluster]
+    # cluster is skipped on develop: edge still runs, against the cluster main applied.
+    if: always() && needs.validate.result == 'success' && needs.scripts.result == 'success' && needs.cluster.result != 'failure' && vars.CLOUD_DEPLOY_ENABLED == 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ github.ref == 'refs/heads/main' && 'producao' || 'homologacao' }}
+    concurrency:
+      group: infra-k8s-edge-${{ github.ref == 'refs/heads/main' && 'producao' || 'homologacao' }}
+      cancel-in-progress: false
+    env:
+      DEPLOY_ENV: ${{ github.ref == 'refs/heads/main' && 'producao' || 'homologacao' }}
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+      TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      TF_VAR_lambda_enabled: ${{ vars.LAMBDA_AUTH_ENABLED != 'false' }}
+      NEW_RELIC_API_KEY: ${{ secrets.NEW_RELIC_API_KEY }}
+      NEW_RELIC_ACCOUNT_ID: ${{ vars.NEW_RELIC_ACCOUNT_ID }}
+      NEW_RELIC_REGION: ${{ vars.NEW_RELIC_REGION || 'US' }}
+      TF_IN_AUTOMATION: "1"
+      TF_INPUT: "0"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - run: scripts/tf.sh edge "$DEPLOY_ENV" apply -auto-approve
+      - name: Public endpoint
+        run: |
+          endpoint="$(scripts/tf.sh edge "$DEPLOY_ENV" output -raw api_endpoint)"
+          echo "API endpoint ($DEPLOY_ENV): $endpoint" >> "$GITHUB_STEP_SUMMARY"
+      - name: observability (New Relic)
+        if: vars.NEW_RELIC_ENABLED == 'true'
+        env:
+          TF_VAR_alert_email: ${{ vars.ALERT_EMAIL }}
+        run: scripts/tf.sh observability "$DEPLOY_ENV" apply -auto-approve
+
+  deploy-skipped:
+    needs: [validate, scripts]
+    if: vars.CLOUD_DEPLOY_ENABLED != 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "### Apply skipped" >> "$GITHUB_STEP_SUMMARY"
+          echo "CLOUD_DEPLOY_ENABLED is not true: the stacks were validated, not applied." >> "$GITHUB_STEP_SUMMARY"

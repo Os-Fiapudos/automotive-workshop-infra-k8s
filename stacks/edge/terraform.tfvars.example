@@ -1,0 +1,4 @@
+# Copy to <environment>.tfvars (gitignored) or pass -var.
+environment  = "homologacao"
+state_bucket = "automotive-workshop-tfstate-<account-id>"
+# lambda_enabled = false   # until lambda-auth is applied for this environment
