@@ -3,7 +3,7 @@
 Infraestrutura Kubernetes e de borda da API da oficina (Fase 3 — Tech Challenge 13SOAT),
 em Terraform, no AWS Academy Learner Lab (D1: só a `LabRole`, credenciais de ~4 h).
 
-As decisões de referência estão no repositório da API (`docs/project/PLANO_FASE_3.md` §6.4,
+As decisões de referência estão no repositório da API (`docs/project/fase-3/plano.md` §6.4,
 RFC-001..004, ADR-001..004) e o contrato com os outros repositórios em
 `specs/cloud-deployment/` de `automotive-workshop-api`.
 
